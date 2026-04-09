@@ -1,0 +1,53 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# ConfigMap — mounts application.yaml into the driver pod.
+# Sensitive values (passwords, keys) are injected via Secret (see spark-application.yaml).
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cdc-materializer-config
+  namespace: spark-cdc
+data:
+  application.yaml: |
+    kafka:
+      bootstrapServers: "kafka.kafka.svc.cluster.local:9092"
+      topicPrefix: "dbserver1"
+      groupId: "spark-cdc-materializer"
+      startingOffsets: "earliest"
+      maxOffsetsPerTrigger: 200000
+      schemaEnvelopeEnabled: false
+
+    tables:
+      - schema: "public"
+        table: "users"
+        primaryKey: "id"
+      - schema: "public"
+        table: "orders"
+        primaryKey: "id"
+      - schema: "public"
+        table: "order_items"
+        primaryKey: "order_id,product_id"
+
+    sink:
+      type: "${SINK_TYPE}"   # jdbc | s3 — injected from Secret
+      jdbc:
+        url: "${JDBC_URL}"
+        user: "${JDBC_USER}"
+        password: "${JDBC_PASSWORD}"
+        targetSchema: ""
+        batchSize: 1000
+        jdbcWritePartitions: 10
+        addMetadataColumns: true
+      s3:
+        bucket: "${S3_BUCKET}"
+        prefix: "cdc-data"
+        accessKey: "${AWS_ACCESS_KEY_ID}"
+        secretKey: "${AWS_SECRET_ACCESS_KEY}"
+        endpoint: ""
+        pathStyleAccess: false
+        deleteStrategy: "SOFT"
+
+    streaming:
+      triggerInterval: "30 seconds"
+      checkpointLocation: "${CHECKPOINT_LOCATION}"
+      jdbcWritePartitions: 10

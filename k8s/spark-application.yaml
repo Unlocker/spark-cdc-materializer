@@ -1,0 +1,121 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SparkApplication CRD for kubeflow/spark-operator (v1beta2)
+#
+# Prerequisites:
+#   helm install spark-operator spark-operator/spark-operator \
+#     --namespace spark-operator --create-namespace \
+#     --set webhook.enable=true
+#
+# Deploy:
+#   kubectl apply -f k8s/rbac.yaml
+#   kubectl apply -f k8s/configmap.yaml
+#   kubectl apply -f k8s/secret.yaml      # replace with real values first
+#   kubectl apply -f k8s/spark-application.yaml
+#
+# Monitor:
+#   kubectl get sparkapplication -n spark-cdc
+#   kubectl logs -n spark-cdc -l spark-role=driver -f
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  name: cdc-materializer
+  namespace: spark-cdc
+spec:
+  type: Java
+  mode: cluster
+  image: "your-registry.example.com/spark-cdc-materializer:1.0.0"
+  imagePullPolicy: Always
+
+  # The uber-jar is baked into the Docker image at /app/
+  mainClass: com.example.cdc.CdcApplication
+  mainApplicationFile: "local:///app/spark-cdc-materializer-1.0.0-SNAPSHOT-uber.jar"
+
+  # Config file path inside the container (mounted from ConfigMap)
+  arguments:
+    - "/app/config/application.yaml"
+
+  sparkVersion: "3.5.1"
+
+  # ── Restart policy ─────────────────────────────────────────────────────────
+  restartPolicy:
+    type: Always                     # Restart streaming jobs on failure
+    onSubmissionFailureRetries: 5
+    onFailureRetries: 10
+    onSubmissionFailureRetryInterval: 20
+    onFailureRetryInterval: 30
+
+  # ── Spark configuration ────────────────────────────────────────────────────
+  sparkConf:
+    "spark.serializer":               "org.apache.spark.serializer.KryoSerializer"
+    "spark.sql.extensions":           "io.delta.sql.DeltaSparkSessionExtension"
+    "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+    "spark.databricks.delta.schema.autoMerge.enabled": "true"
+
+    # Structured Streaming
+    "spark.sql.streaming.metricsEnabled": "true"
+    "spark.sql.streaming.stateStore.maintenanceInterval": "60s"
+
+    # Kafka consumer settings (avoid noisy metadata warnings)
+    "spark.sql.streaming.kafka.useDeprecatedOffsetFetching": "false"
+
+    # Memory tuning
+    "spark.memory.fraction":          "0.8"
+    "spark.memory.storageFraction":   "0.3"
+    "spark.sql.shuffle.partitions":   "50"
+
+    # Adaptive query execution
+    "spark.sql.adaptive.enabled":     "true"
+    "spark.sql.adaptive.coalescePartitions.enabled": "true"
+
+  # ── Driver ─────────────────────────────────────────────────────────────────
+  driver:
+    cores: 2
+    coreLimit: "2500m"
+    memory: "4g"
+    memoryOverhead: "1g"
+    serviceAccount: spark
+
+    # Mount config and expose secrets as env-vars
+    envFrom:
+      - secretRef:
+          name: cdc-materializer-secret
+
+    volumeMounts:
+      - name: config-volume
+        mountPath: /app/config
+        readOnly: true
+
+    labels:
+      version: "1.0.0"
+      component: "cdc-driver"
+
+  # ── Executors ──────────────────────────────────────────────────────────────
+  executor:
+    cores: 4
+    coreLimit: "4000m"
+    memory: "8g"
+    memoryOverhead: "2g"
+    instances: 3
+
+    envFrom:
+      - secretRef:
+          name: cdc-materializer-secret
+
+    labels:
+      version: "1.0.0"
+      component: "cdc-executor"
+
+  # ── Volumes ────────────────────────────────────────────────────────────────
+  volumes:
+    - name: config-volume
+      configMap:
+        name: cdc-materializer-config
+
+  # ── Monitoring (optional: Prometheus JMX exporter) ─────────────────────────
+  # monitoring:
+  #   exposeDriverMetrics: true
+  #   exposeExecutorMetrics: true
+  #   prometheus:
+  #     jmxExporterJar: "/prometheus/jmx_prometheus_javaagent.jar"
+  #     port: 8090

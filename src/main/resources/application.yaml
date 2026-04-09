@@ -1,0 +1,123 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Spark CDC Materializer — application configuration
+#
+# Environment variable substitution:  ${ENV_VAR_NAME}
+# All sensitive values (passwords, keys) MUST be injected via env-vars or
+# Kubernetes Secrets mounted as env-vars.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Kafka / Debezium source ────────────────────────────────────────────────
+kafka:
+  bootstrapServers: "kafka:9092"
+
+  # Must match 'topic.prefix' in your Debezium connector config.
+  # Topics pattern will be: {topicPrefix}.{schema}.{table}
+  topicPrefix: "dbserver1"
+
+  groupId: "spark-cdc-materializer"
+
+  # 'earliest' for initial load, 'latest' for live mode
+  startingOffsets: "earliest"
+
+  # Throttle Kafka consumption (rows per micro-batch trigger).
+  # Increase for higher throughput after initial load catch-up.
+  maxOffsetsPerTrigger: 200000
+
+  # Set to true only if Debezium connector has:
+  #   value.converter.schemas.enable=true
+  # Most deployments use false (flat JSON payload).
+  schemaEnvelopeEnabled: false
+
+  # Optional extra Kafka consumer properties (SASL, SSL, etc.)
+  # Keys are prefixed with 'kafka.' automatically.
+  extraOptions:
+    # security.protocol: "SASL_SSL"
+    # sasl.mechanism: "PLAIN"
+    # sasl.jaas.config: "org.apache.kafka.common.security.plain.PlainLoginModule required ..."
+
+
+# ── Tables to materialise ──────────────────────────────────────────────────
+# Only topics matching these (schema, table) pairs will be processed.
+tables:
+  - schema: "public"
+    table: "users"
+    primaryKey: "id"
+    # targetTable: "dim_users"   # optional: rename in target
+    # targetSchema: "dwh"        # optional: write to different schema
+
+  - schema: "public"
+    table: "orders"
+    primaryKey: "id"
+
+  - schema: "public"
+    table: "order_items"
+    primaryKey: "order_id,product_id"   # composite PK
+
+  - schema: "inventory"
+    table: "products"
+    primaryKey: "sku"
+    deleteStrategy: "SOFT"              # per-table override (S3 sink only)
+
+
+# ── Sink configuration ─────────────────────────────────────────────────────
+sink:
+  # Active sink: "jdbc" or "s3"
+  type: "jdbc"
+
+  # ── JDBC (PostgreSQL target) ─────────────────────────────────────────────
+  jdbc:
+    url: "jdbc:postgresql://target-postgres:5432/analytics"
+    user: "${JDBC_USER}"
+    password: "${JDBC_PASSWORD}"
+
+    # Override target schema for all tables (leave blank to mirror source schema)
+    targetSchema: ""
+
+    # Rows per JDBC executeBatch() call
+    batchSize: 1000
+
+    # JDBC connections per executor JVM
+    connectionPoolSize: 4
+
+    connectionTimeoutSec: 30
+
+    # Adds _cdc_op (VARCHAR) and _cdc_ts_ms (BIGINT) to every target table.
+    # Also used as idempotency guard: events with older _cdc_ts_ms are skipped.
+    addMetadataColumns: true
+
+  # ── S3 / Delta Lake ──────────────────────────────────────────────────────
+  s3:
+    bucket: "my-data-lake"
+
+    # Tables land at: s3a://{bucket}/{prefix}/{schema}/{table}/
+    prefix: "cdc-data"
+
+    # AWS credentials — leave empty to use IAM role / IRSA (recommended for EKS)
+    accessKey: "${AWS_ACCESS_KEY_ID}"
+    secretKey: "${AWS_SECRET_ACCESS_KEY}"
+
+    # S3-compatible endpoint (MinIO, Ceph, etc.). Leave empty for AWS S3.
+    endpoint: ""
+
+    # Required for MinIO and some S3-compatible stores.
+    pathStyleAccess: false
+
+    # Default delete strategy: "SOFT" or "HARD"
+    deleteStrategy: "SOFT"
+
+    # Run OPTIMIZE (compaction) after every write. Disable for production;
+    # run as a separate scheduled Spark job instead.
+    optimizeAfterWrite: false
+
+
+# ── Streaming engine settings ──────────────────────────────────────────────
+streaming:
+  # Trigger interval: "30 seconds", "1 minute", "0" (continuous)
+  triggerInterval: "30 seconds"
+
+  # Checkpoint location — use S3 for production (survives pod restarts).
+  # For JDBC sink you can use a PVC mount (/mnt/checkpoints/cdc).
+  checkpointLocation: "s3a://my-data-lake/checkpoints/cdc"
+
+  # Number of partitions for JDBC write (≈ 2× executor cores is a good start).
+  jdbcWritePartitions: 10
